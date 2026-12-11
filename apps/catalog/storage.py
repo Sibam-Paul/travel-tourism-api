@@ -16,7 +16,8 @@ ALLOWED_FORMATS = {
 
 
 def upload_destination_image(uploaded_file) -> str:
-    if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
+    key = settings.SUPABASE_SERVICE_ROLE_KEY.strip()
+    if not settings.SUPABASE_URL or not key:
         raise ValidationError(
             {
                 "file": "Supabase Storage is not configured on the server. "
@@ -44,11 +45,12 @@ def upload_destination_image(uploaded_file) -> str:
 
     upload_url = f"{settings.SUPABASE_URL}/storage/v1/object/{bucket}/{object_path}"
     headers = {
-        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-        "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+        "apikey": key,
         "Content-Type": content_type,
         "x-upsert": "true",
     }
+    if not key.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {key}"
 
     try:
         response = httpx.post(upload_url, content=raw_bytes, headers=headers, timeout=20.0)
