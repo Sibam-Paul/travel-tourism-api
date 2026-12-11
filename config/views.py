@@ -1,4 +1,3 @@
-# config/views.py
 from django.db import connection
 from django.http import JsonResponse
 
