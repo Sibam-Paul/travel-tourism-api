@@ -1,10 +1,19 @@
-# apps/accounts/serializers.py
-from django.contrib.auth import authenticate
-from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth import authenticate, get_user_model
 from rest_framework import serializers
-from rest_framework_simplejwt.tokens import RefreshToken
 
-from apps.accounts.models import User
+User = get_user_model()
+
+
+def get_linked_agency(user):
+    """Safely fetch an agency profile regardless of reverse OneToOne related_name."""
+    for attr in ("agency", "agency_profile"):
+        try:
+            agency = getattr(user, attr, None)
+            if agency is not None:
+                return agency
+        except Exception:
+            continue
+    return None
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -12,36 +21,43 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "email", "full_name", "phone", "role", "agency"]
+        fields = [
+            "id",
+            "email",
+            "full_name",
+            "phone",
+            "role",
+            "is_active",
+            "agency",
+        ]
 
     def get_agency(self, obj):
-        if obj.role != User.Role.AGENCY or not hasattr(obj, "agency") or not obj.agency:
+        agency = get_linked_agency(obj)
+        if not agency:
             return None
         return {
-            "id": obj.agency.id,
-            "name": obj.agency.name,
-            "slug": obj.agency.slug,
-            "destination_name": obj.agency.destination.name,
-            "contact_email": obj.agency.contact_email,
-            "phone": obj.agency.phone,
+            "id": agency.id,
+            "name": agency.name,
+            "slug": agency.slug,
+            "rating": str(agency.rating) if getattr(agency, "rating", None) is not None else None,
+            "contact_email": agency.contact_email,
+            "phone": agency.phone,
+            "years_operating": getattr(agency, "years_operating", None),
+            "destination_name": agency.destination.name if getattr(agency, "destination", None) else None,
         }
 
 
-class TouristRegisterSerializer(serializers.Serializer):
+class RegisterSerializer(serializers.Serializer):
     full_name = serializers.CharField(max_length=150)
     email = serializers.EmailField()
-    phone = serializers.CharField(max_length=20)
-    password = serializers.CharField(write_only=True, min_length=8)
+    phone = serializers.CharField(max_length=25)
+    password = serializers.CharField(min_length=8, write_only=True)
 
     def validate_email(self, value):
         normalized = value.strip().lower()
-        if User.objects.filter(email=normalized).exists():
+        if User.objects.filter(email__iexact=normalized).exists():
             raise serializers.ValidationError("An account with this email already exists.")
         return normalized
-
-    def validate_password(self, value):
-        validate_password(value)
-        return value
 
     def create(self, validated_data):
         return User.objects.create_user(
@@ -60,15 +76,47 @@ class LoginSerializer(serializers.Serializer):
     def validate(self, attrs):
         email = attrs["email"].strip().lower()
         password = attrs["password"]
-        user = authenticate(request=self.context.get("request"), email=email, password=password)
+
+        existing = User.objects.filter(email__iexact=email).first()
+        if existing and not existing.is_active:
+            raise serializers.ValidationError(
+                {"detail": "This account has been suspended by an administrator."}
+            )
+
+        user = authenticate(username=email, password=password)
         if not user:
             raise serializers.ValidationError({"detail": "Invalid email or password."})
-        if not user.is_active:
-            raise serializers.ValidationError({"detail": "This account has been disabled."})
 
-        refresh = RefreshToken.for_user(user)
-        return {
-            "access": str(refresh.access_token),
-            "refresh": str(refresh),
-            "user": UserSerializer(user).data,
-        }
+        attrs["user"] = user
+        return attrs
+
+
+class ChangeOwnPasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(min_length=8, write_only=True)
+
+    def validate_current_password(self, value):
+        user = self.context["request"].user
+        if not user.check_password(value):
+            raise serializers.ValidationError("Current password is incorrect.")
+        return value
+
+    def validate(self, attrs):
+        if attrs["current_password"] == attrs["new_password"]:
+            raise serializers.ValidationError(
+                {"new_password": "New password must be different from your current password."}
+            )
+        return attrs
+
+
+class AdminRoleUpdateSerializer(serializers.Serializer):
+    role = serializers.ChoiceField(choices=User.Role.choices)
+
+
+class AdminRevokeActionSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=["FORCE_LOGOUT", "SUSPEND", "RESTORE"])
+    sync_agency = serializers.BooleanField(default=True, required=False)
+
+
+class AdminResetPasswordSerializer(serializers.Serializer):
+    new_password = serializers.CharField(min_length=8, write_only=True)

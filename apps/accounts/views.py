@@ -1,48 +1,74 @@
-# apps/accounts/views.py
 from django.conf import settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.views import TokenRefreshView
 
 from apps.accounts.serializers import (
+    ChangeOwnPasswordSerializer,
     LoginSerializer,
-    TouristRegisterSerializer,
+    RegisterSerializer,
     UserSerializer,
 )
-from apps.accounts.throttles import AnonAuthThrottle
+from apps.accounts.tokens import TrackedTokenRefreshSerializer, build_tokens_for_user
 from apps.catalog.models import Agency
+
+AGENCY_USER_FIELD = "user" if any(f.name == "user" for f in Agency._meta.fields) else "owner"
 
 
 class RegisterView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [AnonAuthThrottle]
 
     def post(self, request):
-        serializer = TouristRegisterSerializer(data=request.data)
+        serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
-        refresh = RefreshToken.for_user(user)
+
+        now = timezone.now()
+        user.last_login = now
+        user.last_seen_at = now
+        user.save(update_fields=["last_login", "last_seen_at"])
+
+        tokens = build_tokens_for_user(user)
         return Response(
-            {
-                "access": str(refresh.access_token),
-                "refresh": str(refresh),
-                "user": UserSerializer(user).data,
-            },
+            {**tokens, "user": UserSerializer(user).data},
             status=status.HTTP_201_CREATED,
         )
 
 
 class LoginView(APIView):
     permission_classes = [AllowAny]
-    throttle_classes = [AnonAuthThrottle]
 
     def post(self, request):
-        serializer = LoginSerializer(data=request.data, context={"request": request})
+        serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        return Response(serializer.validated_data, status=status.HTTP_200_OK)
+        user = serializer.validated_data["user"]
+
+        now = timezone.now()
+        user.last_login = now
+        user.last_seen_at = now
+        user.save(update_fields=["last_login", "last_seen_at"])
+
+        tokens = build_tokens_for_user(user)
+        return Response({**tokens, "user": UserSerializer(user).data})
+
+
+class TrackedTokenRefreshView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = TrackedTokenRefreshSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(serializer.validated_data)
+
+
+class LogoutView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        request.user.revoke_sessions(suspend=False)
+        return Response({"detail": "Signed out and session revoked."})
 
 
 class MeView(APIView):
@@ -52,28 +78,57 @@ class MeView(APIView):
         return Response(UserSerializer(request.user).data)
 
 
-class DemoAgenciesView(APIView):
-    """Returns non-sensitive agency directory for the Login screen's Quick-Pick demo selector."""
+class ChangeOwnPasswordView(APIView):
+    permission_classes = [IsAuthenticated]
 
+    def post(self, request):
+        serializer = ChangeOwnPasswordSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+
+        user = request.user
+        now = timezone.now()
+        user.set_password(serializer.validated_data["new_password"])
+        user.token_version += 1
+        user.last_seen_at = now
+        user.save(update_fields=["password", "token_version", "last_seen_at"])
+
+        # Return fresh tokens so current device stays logged in while all other sessions are revoked
+        tokens = build_tokens_for_user(user)
+        return Response(
+            {
+                "detail": "Password updated successfully. All other sessions have been signed out.",
+                **tokens,
+            }
+        )
+
+
+class DemoAgenciesView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        if not settings.ENABLE_DEMO_ACCOUNTS:
+        if not getattr(settings, "ENABLE_DEMO_ACCOUNTS", True):
             return Response([])
 
         agencies = (
-            Agency.objects.filter(is_active=True, owner__isnull=False)
-            .select_related("destination", "owner")
+            Agency.objects.filter(is_active=True)
+            .select_related("destination", AGENCY_USER_FIELD)
             .order_by("destination__name", "name")
         )
-        data = [
-            {
-                "id": a.id,
-                "name": a.name,
-                "email": a.owner.email,
-                "destination_name": a.destination.name,
-                "destination_slug": a.destination.slug,
-            }
-            for a in agencies
-        ]
+        data = []
+        for ag in agencies:
+            owner = getattr(ag, AGENCY_USER_FIELD, None)
+            if owner and not owner.is_active:
+                continue
+            data.append(
+                {
+                    "id": ag.id,
+                    "name": ag.name,
+                    "email": owner.email if owner else ag.contact_email,
+                    "destination_name": ag.destination.name,
+                    "destination_slug": ag.destination.slug,
+                }
+            )
         return Response(data)
