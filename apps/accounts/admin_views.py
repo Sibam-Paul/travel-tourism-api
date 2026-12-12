@@ -53,6 +53,13 @@ def build_agency_lookup():
         .values_list("agency_id", "cnt")
     )
 
+    dest_names_by_agency: dict[int, set[str]] = {}
+    for ag_id, dest_name in TourPackage.objects.filter(is_active=True).values_list(
+        "agency_id", "destination__name"
+    ):
+        if dest_name:
+            dest_names_by_agency.setdefault(ag_id, set()).add(dest_name)
+
     booking_stats = {
         row["agency_id"]: {
             "active_bookings": row["active_bookings"] or 0,
@@ -72,10 +79,14 @@ def build_agency_lookup():
         if not uid:
             continue
         stats = booking_stats.get(ag.id, {"active_bookings": 0, "total_travelers": 0})
+        dest_names = sorted(dest_names_by_agency.get(ag.id, set()))
+        destination_label = ", ".join(dest_names) or (
+            ag.destination.name if ag.destination_id else "Multi-Destination"
+        )
         agency_map[uid] = {
             "id": ag.id,
             "name": ag.name,
-            "destination_name": ag.destination.name if ag.destination else "",
+            "destination_name": destination_label,
             "is_active": ag.is_active,
             "rating": str(ag.rating) if getattr(ag, "rating", None) is not None else "0.0",
             "packages_count": pkg_counts.get(ag.id, 0),
@@ -132,8 +143,12 @@ class AdminUsersListView(APIView):
         if search:
             matching_agency_user_ids = list(
                 Agency.objects.filter(
-                    Q(name__icontains=search) | Q(destination__name__icontains=search)
-                ).values_list(AGENCY_USER_ID_FIELD, flat=True)
+                    Q(name__icontains=search)
+                    | Q(destination__name__icontains=search)
+                    | Q(packages__is_active=True, packages__destination__name__icontains=search)
+                )
+                .distinct()
+                .values_list(AGENCY_USER_ID_FIELD, flat=True)
             )
             qs = qs.filter(
                 Q(full_name__icontains=search)

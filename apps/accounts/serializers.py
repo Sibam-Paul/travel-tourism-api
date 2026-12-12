@@ -35,6 +35,15 @@ class UserSerializer(serializers.ModelSerializer):
         agency = get_linked_agency(obj)
         if not agency:
             return None
+        destination_label = ", ".join(
+            sorted(
+                set(
+                    agency.packages.filter(is_active=True).values_list(
+                        "destination__name", flat=True
+                    )
+                )
+            )
+        ) or (agency.destination.name if getattr(agency, "destination_id", None) else None)
         return {
             "id": agency.id,
             "name": agency.name,
@@ -43,7 +52,7 @@ class UserSerializer(serializers.ModelSerializer):
             "contact_email": agency.contact_email,
             "phone": agency.phone,
             "years_operating": getattr(agency, "years_operating", None),
-            "destination_name": agency.destination.name if getattr(agency, "destination", None) else None,
+            "destination_name": destination_label,
         }
 
 

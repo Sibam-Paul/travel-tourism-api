@@ -1,5 +1,8 @@
 # apps/catalog/models.py
+from decimal import Decimal
+
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
@@ -26,8 +29,13 @@ class Destination(models.Model):
 
 
 class Agency(models.Model):
+    # Optional primary region; TourPackage.destination is the source of truth per plan
     destination = models.ForeignKey(
-        Destination, on_delete=models.PROTECT, related_name="agencies"
+        Destination,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="agencies",
     )
     owner = models.OneToOneField(
         settings.AUTH_USER_MODEL,
@@ -41,8 +49,8 @@ class Agency(models.Model):
     rating = models.DecimalField(
         max_digits=3,
         decimal_places=1,
-        default=4.5,
-        validators=[MinValueValidator(1.0), MaxValueValidator(5.0)],
+        default=Decimal("4.5"),
+        validators=[MinValueValidator(Decimal("1.0")), MaxValueValidator(Decimal("5.0"))],
     )
     contact_email = models.EmailField()
     phone = models.CharField(max_length=25)
@@ -55,7 +63,8 @@ class Agency(models.Model):
         ordering = ["-rating", "name"]
 
     def __str__(self):
-        return f"{self.name} ({self.destination.name})"
+        region = self.destination.name if self.destination_id else "Multi-Destination"
+        return f"{self.name} ({region})"
 
 
 class TourPackage(models.Model):
@@ -80,6 +89,8 @@ class TourPackage(models.Model):
     inns_summary = models.CharField(max_length=500)
     highlights = models.JSONField(default=list)
     itinerary_days = models.JSONField(default=list)
+    # Optional package-specific cover photo; falls back to destination.image_url on UI
+    image_url = models.URLField(max_length=500, blank=True, default="")
     is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -93,6 +104,11 @@ class TourPackage(models.Model):
         indexes = [
             models.Index(fields=["destination", "is_active", "base_price_per_person"]),
         ]
+
+    def clean(self):
+        super().clean()
+        if self.days and self.nights and self.nights >= self.days:
+            raise ValidationError({"nights": "Nights must be fewer than days (e.g., 6D / 5N)."})
 
     def __str__(self):
         return f"{self.title} - {self.agency.name} ({self.days}D/{self.nights}N)"

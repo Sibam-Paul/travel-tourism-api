@@ -1,4 +1,3 @@
-from django.conf import settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -12,9 +11,6 @@ from apps.accounts.serializers import (
     UserSerializer,
 )
 from apps.accounts.tokens import TrackedTokenRefreshSerializer, build_tokens_for_user
-from apps.catalog.models import Agency
-
-AGENCY_USER_FIELD = "user" if any(f.name == "user" for f in Agency._meta.fields) else "owner"
 
 
 class RegisterView(APIView):
@@ -103,32 +99,3 @@ class ChangeOwnPasswordView(APIView):
                 **tokens,
             }
         )
-
-
-class DemoAgenciesView(APIView):
-    permission_classes = [AllowAny]
-
-    def get(self, request):
-        if not getattr(settings, "ENABLE_DEMO_ACCOUNTS", True):
-            return Response([])
-
-        agencies = (
-            Agency.objects.filter(is_active=True)
-            .select_related("destination", AGENCY_USER_FIELD)
-            .order_by("destination__name", "name")
-        )
-        data = []
-        for ag in agencies:
-            owner = getattr(ag, AGENCY_USER_FIELD, None)
-            if owner and not owner.is_active:
-                continue
-            data.append(
-                {
-                    "id": ag.id,
-                    "name": ag.name,
-                    "email": owner.email if owner else ag.contact_email,
-                    "destination_name": ag.destination.name,
-                    "destination_slug": ag.destination.slug,
-                }
-            )
-        return Response(data)
