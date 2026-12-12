@@ -130,12 +130,22 @@ class AgencyDashboardView(APIView):
                 | Q(tourist__phone__icontains=search)
             )
 
+        destination_label = ", ".join(
+            sorted(
+                set(
+                    agency.packages.filter(is_active=True).values_list(
+                        "destination__name", flat=True
+                    )
+                )
+            )
+        ) or (agency.destination.name if agency.destination_id else "Multi-Destination")
+
         return Response(
             {
                 "agency": {
                     "id": agency.id,
                     "name": agency.name,
-                    "destination_name": agency.destination.name,
+                    "destination_name": destination_label,
                     "rating": str(agency.rating),
                     "contact_email": agency.contact_email,
                     "phone": agency.phone,
