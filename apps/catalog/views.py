@@ -1,5 +1,7 @@
 # apps/catalog/views.py
-from django.db.models import Count, Min, Q
+from decimal import Decimal, InvalidOperation
+
+from django.db.models import Count, F, Min, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
 from rest_framework.parsers import MultiPartParser
@@ -34,6 +36,59 @@ def _active_package_filter(prefix: str = "") -> Q:
     )
 
 
+VALID_FOOD_FILTERS = {"VEG", "NON_VEG", "BOTH"}
+
+DESTINATION_SORT_MAP = {
+    "newest": ("-created_at", "-id"),
+    "oldest": ("created_at", "id"),
+    "price_asc": (F("min_price").asc(nulls_last=True), "-created_at", "-id"),
+    "price_desc": (F("min_price").desc(nulls_last=True), "-created_at", "-id"),
+    "name_asc": ("name", "id"),
+}
+
+BUDGET_RANGES: dict[str, tuple[Decimal | None, Decimal | None]] = {
+    "affordable": (None, Decimal("30000")),
+    "mid": (Decimal("30000"), Decimal("45000")),
+    "premium": (Decimal("45000"), None),
+}
+
+
+def _parse_decimal(raw: str | None) -> Decimal | None:
+    if not raw:
+        return None
+    try:
+        value = Decimal(raw.strip())
+        return value if value >= 0 else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _build_budget_q(params, prefix: str = "") -> Q:
+    """
+    Builds a Q filter on base_price_per_person from either a named `budget` tier
+    (affordable / mid / premium) or explicit `min_price` / `max_price` query params.
+    """
+    q = Q()
+    field = f"{prefix}base_price_per_person"
+
+    budget = (params.get("budget") or "").strip().lower()
+    if budget in BUDGET_RANGES:
+        lower, upper = BUDGET_RANGES[budget]
+        if lower is not None:
+            q &= Q(**{f"{field}__gt": lower})
+        if upper is not None:
+            q &= Q(**{f"{field}__lte": upper})
+
+    min_price = _parse_decimal(params.get("min_price"))
+    max_price = _parse_decimal(params.get("max_price"))
+    if min_price is not None:
+        q &= Q(**{f"{field}__gte": min_price})
+    if max_price is not None:
+        q &= Q(**{f"{field}__lte": max_price})
+
+    return q
+
+
 class DestinationListView(generics.ListAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = DestinationListSerializer
@@ -43,14 +98,16 @@ class DestinationListView(generics.ListAPIView):
         pkg_filter = _active_package_filter("packages__")
 
         food = self.request.query_params.get("food", "").strip().upper()
-        if food == "VEG":
-            pkg_filter &= Q(packages__food_options__in=["VEG", "BOTH"])
-        elif food == "NON_VEG":
-            pkg_filter &= Q(packages__food_options__in=["NON_VEG", "BOTH"])
+        if food in VALID_FOOD_FILTERS:
+            pkg_filter &= Q(packages__food_options=food)
 
         month = self.request.query_params.get("month", "").strip()
         if month:
             pkg_filter &= Q(packages__available_months__icontains=f'"{month}"')
+
+        budget_q = _build_budget_q(self.request.query_params, prefix="packages__")
+        if budget_q:
+            pkg_filter &= budget_q
 
         qs = (
             Destination.objects.filter(is_active=True)
@@ -69,7 +126,10 @@ class DestinationListView(generics.ListAPIView):
                 | Q(state__icontains=search)
                 | Q(tagline__icontains=search)
             )
-        return qs
+
+        sort_key = self.request.query_params.get("sort", "newest").strip().lower()
+        order_fields = DESTINATION_SORT_MAP.get(sort_key, DESTINATION_SORT_MAP["newest"])
+        return qs.order_by(*order_fields)
 
 class DestinationPackagesView(APIView):
     permission_classes = [IsAuthenticated]
@@ -89,10 +149,12 @@ class DestinationPackagesView(APIView):
             packages = packages.filter(available_months__icontains=f'"{month}"')
 
         food = request.query_params.get("food", "").strip().upper()
-        if food == "VEG":
-            packages = packages.filter(food_options__in=["VEG", "BOTH"])
-        elif food == "NON_VEG":
-            packages = packages.filter(food_options__in=["NON_VEG", "BOTH"])
+        if food in VALID_FOOD_FILTERS:
+            packages = packages.filter(food_options=food)
+
+        budget_q = _build_budget_q(request.query_params)
+        if budget_q:
+            packages = packages.filter(budget_q)
 
         min_days = request.query_params.get("min_days", "").strip()
         if min_days.isdigit():

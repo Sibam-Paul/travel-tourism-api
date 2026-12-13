@@ -23,6 +23,9 @@ class Destination(models.Model):
 
     class Meta:
         ordering = ["name"]
+        indexes = [
+            models.Index(fields=["is_active", "-created_at", "-id"]),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.state})"

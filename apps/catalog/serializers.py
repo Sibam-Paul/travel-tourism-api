@@ -38,6 +38,7 @@ class DestinationListSerializer(serializers.ModelSerializer):
             "agency_count",
             "package_count",
             "min_price",
+            "created_at",
         ]
 
 

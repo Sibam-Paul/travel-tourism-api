@@ -145,10 +145,8 @@ class PublicPackageListView(APIView):
 
         if destination_slug:
             qs = qs.filter(destination__slug__iexact=destination_slug)
-        if food == "VEG":
-            qs = qs.filter(food_options__in=["VEG", "BOTH"])
-        elif food == "NON_VEG":
-            qs = qs.filter(food_options__in=["NON_VEG", "BOTH"])
+        if food in ("VEG", "NON_VEG", "BOTH"):
+            qs = qs.filter(food_options=food)
         if month:
             qs = qs.filter(available_months__icontains=f'"{month}"')
         if search:
