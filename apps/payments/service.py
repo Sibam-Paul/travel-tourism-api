@@ -319,8 +319,16 @@ def submit_tourist_payment(
 
     cleaned_sender_upi = validate_upi_id(sender_upi_id)
     cleaned_proof = (proof_image_url or "").strip()
-    if cleaned_proof and not (cleaned_proof.startswith("https://") or cleaned_proof.startswith("http://")):
-        raise PaymentServiceError("Payment proof URL must start with http:// or https://.", code="INVALID_PROOF_URL")
+    if not cleaned_proof:
+        raise PaymentServiceError(
+            "Upload your Google Pay payment screenshot before submitting.",
+            code="PROOF_REQUIRED",
+        )
+    if not (cleaned_proof.startswith("https://") or cleaned_proof.startswith("http://")):
+        raise PaymentServiceError(
+            "Payment proof URL must start with http:// or https://.",
+            code="INVALID_PROOF_URL",
+        )
 
     agency = booking.agency
     next_installment = len(existing_payments) + 1
