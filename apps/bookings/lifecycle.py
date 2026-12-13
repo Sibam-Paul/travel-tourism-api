@@ -114,7 +114,7 @@ def cancel_booking_by_tourist(*, booking_id: int, tourist_user) -> Booking:
     if booking.tourist_id != tourist_user.id:
         raise BookingLifecycleError("Booking not found.", code="NOT_FOUND")
 
-    if booking.status != Booking.Status.CONFIRMED:
+    if booking.status not in {Booking.Status.PENDING_PAYMENT, Booking.Status.CONFIRMED}:
         if booking.status == Booking.Status.ONGOING:
             raise BookingLifecycleError(
                 "This trip is already ongoing and can no longer be cancelled.",

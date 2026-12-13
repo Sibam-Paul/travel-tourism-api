@@ -15,6 +15,11 @@ from rest_framework.views import APIView
 from apps.accounts.permissions import IsAdminRole, IsAgency
 from apps.catalog.models import Agency, Destination, TourPackage
 from apps.catalog.validators import find_timeline_conflict
+from apps.payments.service import (
+    PaymentServiceError,
+    serialize_agency_payment_profile,
+    validate_upi_id,
+)
 
 User = get_user_model()
 
@@ -89,6 +94,7 @@ def _serialize_agency(
         "is_active": ag.is_active and (owner.is_active if owner else True),
         "destination_name": resolved_dest,
         "packages_count": packages_count,
+        **serialize_agency_payment_profile(ag),
     }
 
 
@@ -338,6 +344,26 @@ class AdminCatalogPublishView(APIView):
             except (TypeError, ValueError):
                 years_op = 1
 
+            pref_provider = str(
+                agency_data.get("preferred_payment_provider") or Agency.PaymentProvider.DIRECT_UPI_GPAY
+            ).strip().upper()
+            if pref_provider not in Agency.PaymentProvider.values:
+                transaction.set_rollback(True)
+                return Response(
+                    {"detail": "Payment provider must be DIRECT_UPI_GPAY or RAZORPAY."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            try:
+                ag_upi_id = validate_upi_id(str(agency_data.get("upi_id") or ""))
+            except PaymentServiceError as exc:
+                transaction.set_rollback(True)
+                return Response({"detail": exc.message}, status=status.HTTP_400_BAD_REQUEST)
+
+            ag_gpay_phone = (agency_data.get("gpay_phone") or ag_phone or "").strip()[:25]
+            ag_upi_display_name = (agency_data.get("upi_display_name") or ag_name).strip()[:150]
+            ag_rzp_account = (agency_data.get("razorpay_account_id") or "").strip()[:64]
+            ag_rzp_key = (agency_data.get("razorpay_key_id") or "").strip()[:64]
+
             agency_user = User.objects.create_user(
                 email=ag_email,
                 password=raw_password,
@@ -355,6 +381,12 @@ class AdminCatalogPublishView(APIView):
                 contact_email=ag_email,
                 phone=ag_phone or "+91 00000 00000",
                 years_operating=years_op,
+                preferred_payment_provider=pref_provider,
+                gpay_phone=ag_gpay_phone,
+                upi_id=ag_upi_id,
+                upi_display_name=ag_upi_display_name,
+                razorpay_account_id=ag_rzp_account,
+                razorpay_key_id=ag_rzp_key,
                 is_active=True,
             )
             generated_credentials = {

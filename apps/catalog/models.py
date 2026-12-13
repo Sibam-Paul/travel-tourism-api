@@ -27,6 +27,18 @@ class Destination(models.Model):
             models.Index(fields=["is_active", "-created_at", "-id"]),
         ]
 
+    @property
+    def effective_gpay_phone(self) -> str:
+        return (self.gpay_phone or "").strip() or (self.phone or "").strip()
+
+    @property
+    def effective_upi_name(self) -> str:
+        return (self.upi_display_name or "").strip() or self.name
+
+    @property
+    def has_payment_profile(self) -> bool:
+        return bool((self.upi_id or "").strip() or self.effective_gpay_phone)
+
     def __str__(self):
         return f"{self.name} ({self.state})"
 
@@ -58,12 +70,41 @@ class Agency(models.Model):
     contact_email = models.EmailField()
     phone = models.CharField(max_length=25)
     years_operating = models.PositiveSmallIntegerField(default=5)
+
+    class PaymentProvider(models.TextChoices):
+        DIRECT_UPI_GPAY = "DIRECT_UPI_GPAY", "Google Pay / Direct UPI"
+        RAZORPAY = "RAZORPAY", "Razorpay"
+
+    # Payment & Settlement Profile (configured by Admin on onboarding or Agency Desk)
+    preferred_payment_provider = models.CharField(
+        max_length=24,
+        choices=PaymentProvider.choices,
+        default=PaymentProvider.DIRECT_UPI_GPAY,
+    )
+    gpay_phone = models.CharField(max_length=25, blank=True, default="")
+    upi_id = models.CharField(max_length=100, blank=True, default="")
+    upi_display_name = models.CharField(max_length=150, blank=True, default="")
+    razorpay_account_id = models.CharField(max_length=64, blank=True, default="")
+    razorpay_key_id = models.CharField(max_length=64, blank=True, default="")
+
     is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         verbose_name_plural = "Agencies"
         ordering = ["-rating", "name"]
+
+    @property
+    def effective_gpay_phone(self) -> str:
+        return (self.gpay_phone or "").strip() or (self.phone or "").strip()
+
+    @property
+    def effective_upi_name(self) -> str:
+        return (self.upi_display_name or "").strip() or self.name
+
+    @property
+    def has_payment_profile(self) -> bool:
+        return bool((self.upi_id or "").strip() or self.effective_gpay_phone)
 
     def __str__(self):
         region = self.destination.name if self.destination_id else "Multi-Destination"
@@ -112,6 +153,18 @@ class TourPackage(models.Model):
         super().clean()
         if self.days and self.nights and self.nights >= self.days:
             raise ValidationError({"nights": "Nights must be fewer than days (e.g., 6D / 5N)."})
+
+    @property
+    def effective_gpay_phone(self) -> str:
+        return (self.gpay_phone or "").strip() or (self.phone or "").strip()
+
+    @property
+    def effective_upi_name(self) -> str:
+        return (self.upi_display_name or "").strip() or self.name
+
+    @property
+    def has_payment_profile(self) -> bool:
+        return bool((self.upi_id or "").strip() or self.effective_gpay_phone)
 
     def __str__(self):
         return f"{self.title} - {self.agency.name} ({self.days}D/{self.nights}N)"

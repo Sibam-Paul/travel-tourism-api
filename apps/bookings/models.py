@@ -21,6 +21,7 @@ class Booking(models.Model):
         NON_VEG = "NON_VEG", "Non-Veg"
 
     class Status(models.TextChoices):
+        PENDING_PAYMENT = "PENDING_PAYMENT", "Pending Payment"
         CONFIRMED = "CONFIRMED", "Confirmed"
         ONGOING = "ONGOING", "Ongoing"
         COMPLETED = "COMPLETED", "Completed"
@@ -33,6 +34,7 @@ class Booking(models.Model):
     )
 
     ALLOWED_AGENCY_TRANSITIONS = {
+        Status.PENDING_PAYMENT: {Status.CANCELLED},
         Status.CONFIRMED: {Status.ONGOING, Status.CANCELLED},
         Status.ONGOING: {Status.COMPLETED},
         Status.COMPLETED: set(),
@@ -112,6 +114,8 @@ class Booking(models.Model):
 
     @property
     def trip_phase(self) -> str:
+        if self.status == self.Status.PENDING_PAYMENT:
+            return "PENDING_PAYMENT"
         if self.status == self.Status.CONFIRMED:
             return "WILL_BEGIN"
         return self.status  # ONGOING | COMPLETED | CANCELLED
@@ -157,7 +161,7 @@ class Booking(models.Model):
 
     @property
     def can_cancel(self) -> bool:
-        return self.status == self.Status.CONFIRMED
+        return self.status in {self.Status.PENDING_PAYMENT, self.Status.CONFIRMED}
 
     @property
     def current_trip_day(self) -> int | None:

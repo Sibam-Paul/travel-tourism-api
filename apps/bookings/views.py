@@ -24,6 +24,8 @@ from apps.bookings.serializers import (
     TouristBookingSerializer,
 )
 from apps.catalog.models import Agency, Destination, TourPackage
+from apps.payments.models import Payment
+from apps.payments.service import serialize_agency_payment_profile
 
 
 class PackagePricePreviewView(APIView):
@@ -69,7 +71,8 @@ class TouristBookingListCreateView(APIView):
     def get(self, request):
         bookings = (
             Booking.objects.filter(tourist=request.user)
-            .select_related("package", "package__destination", "agency")
+            .select_related("package", "package__destination", "agency", "tourist")
+            .prefetch_related("payments")
             .order_by("-created_at")
         )
         return Response(TouristBookingSerializer(bookings, many=True).data)
@@ -78,6 +81,11 @@ class TouristBookingListCreateView(APIView):
         serializer = BookingCreateSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         booking = serializer.save()
+        booking = (
+            Booking.objects.select_related("package", "package__destination", "agency", "tourist")
+            .prefetch_related("payments")
+            .get(pk=booking.pk)
+        )
         return Response(
             TouristBookingSerializer(booking).data, status=status.HTTP_201_CREATED
         )
@@ -99,8 +107,10 @@ class TouristBookingCancelView(APIView):
                 {"detail": exc.message, "code": exc.code},
                 status=http_status,
             )
-        booking = Booking.objects.select_related("package", "package__destination", "agency").get(
-            pk=booking.pk
+        booking = (
+            Booking.objects.select_related("package", "package__destination", "agency", "tourist")
+            .prefetch_related("payments")
+            .get(pk=booking.pk)
         )
         return Response(TouristBookingSerializer(booking).data)
 
@@ -112,7 +122,11 @@ class AgencyDashboardView(APIView):
 
     def get(self, request):
         agency = request.user.agency
-        base_qs = Booking.objects.filter(agency=agency).select_related("tourist", "package")
+        base_qs = (
+            Booking.objects.filter(agency=agency)
+            .select_related("tourist", "package", "agency")
+            .prefetch_related("payments")
+        )
 
         active_qs = base_qs.filter(status__in=Booking.ACTIVE_REVENUE_STATUSES)
         aggregates = active_qs.aggregate(
@@ -153,6 +167,13 @@ class AgencyDashboardView(APIView):
             )
         ) or (agency.destination.name if agency.destination_id else "Multi-Destination")
 
+        pending_payments_qs = Payment.objects.filter(
+            agency=agency, status=Payment.Status.SUBMITTED
+        )
+        pending_payments_total = Decimal(
+            str(pending_payments_qs.aggregate(total=Sum("amount_inr"))["total"] or "0.00")
+        ).quantize(Decimal("0.01"))
+
         return Response(
             {
                 "agency": {
@@ -162,12 +183,18 @@ class AgencyDashboardView(APIView):
                     "rating": str(agency.rating),
                     "contact_email": agency.contact_email,
                     "phone": agency.phone,
+                    "payment_profile": serialize_agency_payment_profile(agency),
                 },
                 "kpis": {
                     "active_bookings": active_qs.count(),
                     "upcoming_bookings": base_qs.filter(status=Booking.Status.CONFIRMED).count(),
                     "ongoing_bookings": base_qs.filter(status=Booking.Status.ONGOING).count(),
                     "completed_bookings": base_qs.filter(status=Booking.Status.COMPLETED).count(),
+                    "pending_payment_bookings": base_qs.filter(
+                        status=Booking.Status.PENDING_PAYMENT
+                    ).count(),
+                    "awaiting_verification_count": pending_payments_qs.count(),
+                    "awaiting_verification_amount": str(pending_payments_total),
                     "total_travelers": aggregates["total_travelers"] or 0,
                     "veg_travelers": aggregates["veg_travelers"] or 0,
                     "non_veg_travelers": aggregates["non_veg_travelers"] or 0,
@@ -215,7 +242,11 @@ class AgencyBookingStatusView(APIView):
                 status=http_status,
             )
 
-        booking = Booking.objects.select_related("tourist", "package").get(pk=booking.pk)
+        booking = (
+            Booking.objects.select_related("tourist", "package", "agency")
+            .prefetch_related("payments")
+            .get(pk=booking.pk)
+        )
         return Response(AgencyBookingSerializer(booking).data)
 
 
@@ -228,8 +259,10 @@ class AdminOverviewView(APIView):
             total_travelers=Sum("num_travelers"),
             gross_revenue=Sum("total_amount"),
         )
-        all_bookings = Booking.objects.select_related("tourist", "agency", "package").order_by(
-            "-created_at"
+        all_bookings = (
+            Booking.objects.select_related("tourist", "agency", "package")
+            .prefetch_related("payments")
+            .order_by("-created_at")
         )
 
         return Response(

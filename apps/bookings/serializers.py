@@ -7,6 +7,7 @@ from rest_framework import serializers
 from apps.bookings.models import Booking
 from apps.bookings.pricing import calculate_booking_price
 from apps.catalog.models import TourPackage
+from apps.payments.service import compute_booking_payment_summary, serialize_payment
 
 
 class PricePreviewSerializer(serializers.Serializer):
@@ -97,7 +98,7 @@ class BookingCreateSerializer(serializers.Serializer):
             subtotal_amount=breakdown.subtotal_amount,
             tax_amount=breakdown.tax_amount,
             total_amount=breakdown.total_amount,
-            status=Booking.Status.CONFIRMED,
+            status=Booking.Status.PENDING_PAYMENT,
         )
 
 
@@ -135,6 +136,14 @@ class TouristBookingSerializer(serializers.ModelSerializer):
     can_complete_trip = serializers.BooleanField(read_only=True)
     is_early_completion = serializers.BooleanField(read_only=True)
     can_cancel = serializers.BooleanField(read_only=True)
+    payment_summary = serializers.SerializerMethodField()
+    payments = serializers.SerializerMethodField()
+
+    def get_payment_summary(self, obj):
+        return compute_booking_payment_summary(obj)
+
+    def get_payments(self, obj):
+        return [serialize_payment(p) for p in obj.payments.all()]
 
     class Meta:
         model = Booking
@@ -165,6 +174,8 @@ class TouristBookingSerializer(serializers.ModelSerializer):
             "status",
             "created_at",
             *LIFECYCLE_READ_FIELDS,
+            "payment_summary",
+            "payments",
         ]
 
 
@@ -182,6 +193,14 @@ class AgencyBookingSerializer(serializers.ModelSerializer):
     can_complete_trip = serializers.BooleanField(read_only=True)
     is_early_completion = serializers.BooleanField(read_only=True)
     can_cancel = serializers.BooleanField(read_only=True)
+    payment_summary = serializers.SerializerMethodField()
+    payments = serializers.SerializerMethodField()
+
+    def get_payment_summary(self, obj):
+        return compute_booking_payment_summary(obj)
+
+    def get_payments(self, obj):
+        return [serialize_payment(p) for p in obj.payments.all()]
 
     class Meta:
         model = Booking
@@ -207,6 +226,8 @@ class AgencyBookingSerializer(serializers.ModelSerializer):
             "status",
             "created_at",
             *LIFECYCLE_READ_FIELDS,
+            "payment_summary",
+            "payments",
         ]
 
 
