@@ -1,6 +1,7 @@
 # apps/bookings/models.py
 import secrets
 import uuid
+from datetime import timedelta
 
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
@@ -21,8 +22,22 @@ class Booking(models.Model):
 
     class Status(models.TextChoices):
         CONFIRMED = "CONFIRMED", "Confirmed"
-        CANCELLED = "CANCELLED", "Cancelled"
+        ONGOING = "ONGOING", "Ongoing"
         COMPLETED = "COMPLETED", "Completed"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    ACTIVE_REVENUE_STATUSES = (
+        Status.CONFIRMED,
+        Status.ONGOING,
+        Status.COMPLETED,
+    )
+
+    ALLOWED_AGENCY_TRANSITIONS = {
+        Status.CONFIRMED: {Status.ONGOING, Status.CANCELLED},
+        Status.ONGOING: {Status.COMPLETED},
+        Status.COMPLETED: set(),
+        Status.CANCELLED: set(),
+    }
 
     booking_ref = models.CharField(
         max_length=24, unique=True, default=generate_booking_ref, editable=False
@@ -63,6 +78,18 @@ class Booking(models.Model):
     status = models.CharField(
         max_length=16, choices=Status.choices, default=Status.CONFIRMED, db_index=True
     )
+    trip_started_at = models.DateTimeField(null=True, blank=True)
+    trip_completed_at = models.DateTimeField(null=True, blank=True)
+    trip_status_note = models.CharField(max_length=280, blank=True, default="")
+    status_updated_at = models.DateTimeField(null=True, blank=True)
+    status_updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="booking_status_updates",
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -80,7 +107,65 @@ class Booking(models.Model):
         indexes = [
             models.Index(fields=["agency", "travel_month", "status"]),
             models.Index(fields=["tourist", "-created_at"]),
+            models.Index(fields=["agency", "status", "start_date"]),
         ]
+
+    @property
+    def trip_phase(self) -> str:
+        if self.status == self.Status.CONFIRMED:
+            return "WILL_BEGIN"
+        return self.status  # ONGOING | COMPLETED | CANCELLED
+
+    @property
+    def end_date(self):
+        total_days = max(self.days_snapshot or 1, 1)
+        return self.start_date + timedelta(days=total_days - 1)
+
+    @property
+    def checkin_opens_on(self):
+        return self.start_date - timedelta(days=1)
+
+    @property
+    def days_until_departure(self) -> int:
+        return (self.start_date - timezone.localdate()).days
+
+    @property
+    def is_departure_due(self) -> bool:
+        return (
+            self.status == self.Status.CONFIRMED
+            and timezone.localdate() >= self.start_date
+        )
+
+    @property
+    def can_start_trip(self) -> bool:
+        if self.status != self.Status.CONFIRMED:
+            return False
+        if getattr(settings, "ALLOW_EARLY_TRIP_START", False):
+            return True
+        return timezone.localdate() >= self.checkin_opens_on
+
+    @property
+    def can_complete_trip(self) -> bool:
+        return self.status == self.Status.ONGOING
+
+    @property
+    def is_early_completion(self) -> bool:
+        return (
+            self.status == self.Status.ONGOING
+            and timezone.localdate() < self.end_date
+        )
+
+    @property
+    def can_cancel(self) -> bool:
+        return self.status == self.Status.CONFIRMED
+
+    @property
+    def current_trip_day(self) -> int | None:
+        if self.status != self.Status.ONGOING:
+            return None
+        total_days = max(self.days_snapshot or 1, 1)
+        elapsed = (timezone.localdate() - self.start_date).days + 1
+        return min(max(elapsed, 1), total_days)
 
     def __str__(self):
         return f"{self.booking_ref} | {self.tourist.full_name} -> {self.agency_name_snapshot}"

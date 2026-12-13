@@ -65,7 +65,7 @@ def build_agency_lookup():
             "active_bookings": row["active_bookings"] or 0,
             "total_travelers": row["total_travelers"] or 0,
         }
-        for row in Booking.objects.exclude(status="CANCELLED")
+        for row in Booking.objects.filter(status__in=Booking.ACTIVE_REVENUE_STATUSES)
         .values("agency_id")
         .annotate(
             active_bookings=Count("id"),

@@ -9,6 +9,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsAdminRole, IsAgency, IsTourist
+from apps.bookings.lifecycle import (
+    BookingLifecycleError,
+    cancel_booking_by_tourist,
+    transition_booking_status,
+)
 from apps.bookings.models import Booking
 from apps.bookings.pricing import calculate_booking_price
 from apps.bookings.serializers import (
@@ -82,15 +87,21 @@ class TouristBookingCancelView(APIView):
     permission_classes = [IsTourist]
 
     def patch(self, request, pk):
-        booking = get_object_or_404(Booking, pk=pk, tourist=request.user)
-        if booking.status == Booking.Status.COMPLETED:
-            return Response(
-                {"detail": "Completed trips cannot be cancelled."},
-                status=status.HTTP_400_BAD_REQUEST,
+        try:
+            booking = cancel_booking_by_tourist(booking_id=pk, tourist_user=request.user)
+        except BookingLifecycleError as exc:
+            http_status = (
+                status.HTTP_404_NOT_FOUND
+                if exc.code == "NOT_FOUND"
+                else status.HTTP_400_BAD_REQUEST
             )
-        if booking.status != Booking.Status.CANCELLED:
-            booking.status = Booking.Status.CANCELLED
-            booking.save(update_fields=["status", "updated_at"])
+            return Response(
+                {"detail": exc.message, "code": exc.code},
+                status=http_status,
+            )
+        booking = Booking.objects.select_related("package", "package__destination", "agency").get(
+            pk=booking.pk
+        )
         return Response(TouristBookingSerializer(booking).data)
 
 
@@ -103,7 +114,7 @@ class AgencyDashboardView(APIView):
         agency = request.user.agency
         base_qs = Booking.objects.filter(agency=agency).select_related("tourist", "package")
 
-        active_qs = base_qs.exclude(status=Booking.Status.CANCELLED)
+        active_qs = base_qs.filter(status__in=Booking.ACTIVE_REVENUE_STATUSES)
         aggregates = active_qs.aggregate(
             total_travelers=Sum("num_travelers"),
             veg_travelers=Sum("num_travelers", filter=Q(selected_food="VEG")),
@@ -118,7 +129,9 @@ class AgencyDashboardView(APIView):
             filtered_qs = filtered_qs.filter(travel_month__iexact=month)
 
         booking_status = request.query_params.get("status", "").strip().upper()
-        if booking_status in {"CONFIRMED", "CANCELLED", "COMPLETED"}:
+        if booking_status == "WILL_BEGIN":
+            booking_status = Booking.Status.CONFIRMED
+        if booking_status in Booking.Status.values:
             filtered_qs = filtered_qs.filter(status=booking_status)
 
         search = request.query_params.get("search", "").strip()
@@ -152,6 +165,9 @@ class AgencyDashboardView(APIView):
                 },
                 "kpis": {
                     "active_bookings": active_qs.count(),
+                    "upcoming_bookings": base_qs.filter(status=Booking.Status.CONFIRMED).count(),
+                    "ongoing_bookings": base_qs.filter(status=Booking.Status.ONGOING).count(),
+                    "completed_bookings": base_qs.filter(status=Booking.Status.COMPLETED).count(),
                     "total_travelers": aggregates["total_travelers"] or 0,
                     "veg_travelers": aggregates["veg_travelers"] or 0,
                     "non_veg_travelers": aggregates["non_veg_travelers"] or 0,
@@ -166,21 +182,40 @@ class AgencyBookingStatusView(APIView):
     permission_classes = [IsAgency]
 
     def patch(self, request, pk):
-        booking = get_object_or_404(Booking, pk=pk, agency=request.user.agency)
-        new_status = str(request.data.get("status", "")).upper()
-        if new_status not in {Booking.Status.CONFIRMED, Booking.Status.COMPLETED}:
+        agency = getattr(request.user, "agency", None)
+        if agency is None or not getattr(agency, "is_active", True):
             return Response(
-                {"status": "Agencies can only set status to CONFIRMED or COMPLETED."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if booking.status == Booking.Status.CANCELLED:
-            return Response(
-                {"detail": "Cannot modify a booking cancelled by the tourist."},
-                status=status.HTTP_400_BAD_REQUEST,
+                {"detail": "Active agency profile required.", "code": "AGENCY_INACTIVE"},
+                status=status.HTTP_403_FORBIDDEN,
             )
 
-        booking.status = new_status
-        booking.save(update_fields=["status", "updated_at"])
+        new_status = str(request.data.get("status", "")).strip().upper()
+        note = (
+            str(request.data["trip_status_note"])
+            if "trip_status_note" in request.data and request.data["trip_status_note"] is not None
+            else None
+        )
+
+        try:
+            booking = transition_booking_status(
+                booking_id=pk,
+                target_status=new_status,
+                actor=request.user,
+                note=note,
+                enforce_agency_id=agency.id,
+            )
+        except BookingLifecycleError as exc:
+            http_status = (
+                status.HTTP_404_NOT_FOUND
+                if exc.code == "NOT_FOUND"
+                else status.HTTP_400_BAD_REQUEST
+            )
+            return Response(
+                {"detail": exc.message, "code": exc.code},
+                status=http_status,
+            )
+
+        booking = Booking.objects.select_related("tourist", "package").get(pk=booking.pk)
         return Response(AgencyBookingSerializer(booking).data)
 
 
@@ -188,7 +223,7 @@ class AdminOverviewView(APIView):
     permission_classes = [IsAdminRole]
 
     def get(self, request):
-        active_bookings = Booking.objects.exclude(status=Booking.Status.CANCELLED)
+        active_bookings = Booking.objects.filter(status__in=Booking.ACTIVE_REVENUE_STATUSES)
         agg = active_bookings.aggregate(
             total_travelers=Sum("num_travelers"),
             gross_revenue=Sum("total_amount"),

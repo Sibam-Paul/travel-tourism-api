@@ -92,12 +92,12 @@ def _serialize_agency(
     }
 
 
-def _serialize_package(pkg: TourPackage) -> dict:
+def _serialize_package(pkg: TourPackage, *, bookings_count: int | None = None) -> dict:
     dest = pkg.destination
     ag = pkg.agency
     pkg_img = (pkg.image_url or "").strip()
     dest_img = (dest.image_url or "").strip() if dest else ""
-    return {
+    data = {
         "id": pkg.id,
         "title": pkg.title,
         "days": pkg.days,
@@ -128,6 +128,9 @@ def _serialize_package(pkg: TourPackage) -> dict:
             "destination_name": dest.name,
         },
     }
+    if bookings_count is not None:
+        data["bookings_count"] = bookings_count
+    return data
 
 
 class PublicPackageListView(APIView):

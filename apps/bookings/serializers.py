@@ -101,12 +101,40 @@ class BookingCreateSerializer(serializers.Serializer):
         )
 
 
+LIFECYCLE_READ_FIELDS = (
+    "trip_phase",
+    "end_date",
+    "checkin_opens_on",
+    "days_until_departure",
+    "current_trip_day",
+    "is_departure_due",
+    "can_start_trip",
+    "can_complete_trip",
+    "is_early_completion",
+    "can_cancel",
+    "trip_started_at",
+    "trip_completed_at",
+    "trip_status_note",
+    "status_updated_at",
+)
+
+
 class TouristBookingSerializer(serializers.ModelSerializer):
     agency_email = serializers.EmailField(source="agency.contact_email", read_only=True)
     agency_phone = serializers.CharField(source="agency.phone", read_only=True)
     destination_slug = serializers.CharField(source="package.destination.slug", read_only=True)
     inns_summary = serializers.CharField(source="package.inns_summary", read_only=True)
     itinerary_days = serializers.JSONField(source="package.itinerary_days", read_only=True)
+    trip_phase = serializers.CharField(read_only=True)
+    end_date = serializers.DateField(read_only=True)
+    checkin_opens_on = serializers.DateField(read_only=True)
+    days_until_departure = serializers.IntegerField(read_only=True)
+    current_trip_day = serializers.IntegerField(read_only=True, allow_null=True)
+    is_departure_due = serializers.BooleanField(read_only=True)
+    can_start_trip = serializers.BooleanField(read_only=True)
+    can_complete_trip = serializers.BooleanField(read_only=True)
+    is_early_completion = serializers.BooleanField(read_only=True)
+    can_cancel = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Booking
@@ -136,6 +164,7 @@ class TouristBookingSerializer(serializers.ModelSerializer):
             "itinerary_days",
             "status",
             "created_at",
+            *LIFECYCLE_READ_FIELDS,
         ]
 
 
@@ -143,6 +172,16 @@ class AgencyBookingSerializer(serializers.ModelSerializer):
     tourist_name = serializers.CharField(source="tourist.full_name", read_only=True)
     tourist_email = serializers.EmailField(source="tourist.email", read_only=True)
     tourist_phone = serializers.CharField(source="tourist.phone", read_only=True)
+    trip_phase = serializers.CharField(read_only=True)
+    end_date = serializers.DateField(read_only=True)
+    checkin_opens_on = serializers.DateField(read_only=True)
+    days_until_departure = serializers.IntegerField(read_only=True)
+    current_trip_day = serializers.IntegerField(read_only=True, allow_null=True)
+    is_departure_due = serializers.BooleanField(read_only=True)
+    can_start_trip = serializers.BooleanField(read_only=True)
+    can_complete_trip = serializers.BooleanField(read_only=True)
+    is_early_completion = serializers.BooleanField(read_only=True)
+    can_cancel = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Booking
@@ -167,6 +206,7 @@ class AgencyBookingSerializer(serializers.ModelSerializer):
             "special_requests",
             "status",
             "created_at",
+            *LIFECYCLE_READ_FIELDS,
         ]
 
 

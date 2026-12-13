@@ -149,6 +149,9 @@ SIMPLE_JWT = {
 
 # App-specific env config
 ENABLE_DEMO_ACCOUNTS = os.getenv("ENABLE_DEMO_ACCOUNTS", "True").lower() == "true"
+# Production guardrail: agencies can only start trips within 24h of start_date.
+# Set ALLOW_EARLY_TRIP_START=true only in local/QA environments if needed.
+ALLOW_EARLY_TRIP_START = os.getenv("ALLOW_EARLY_TRIP_START", "false").lower() == "true"
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 SUPABASE_STORAGE_BUCKET = os.getenv("SUPABASE_STORAGE_BUCKET", "destination-images")
