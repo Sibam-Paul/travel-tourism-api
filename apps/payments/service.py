@@ -15,6 +15,10 @@ from apps.payments.models import Payment, generate_receipt_number
 UPI_DAILY_CAP_INR = Decimal("100000.00")
 UPI_ID_REGEX = re.compile(r"^[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,32}$")
 UTR_REGEX = re.compile(r"^\d{12}$")
+PHONE_DIGITS_MIN = 10
+PHONE_DIGITS_MAX = 15
+RAZORPAY_ACC_REGEX = re.compile(r"^acc_[A-Za-z0-9]+$")
+RAZORPAY_KEY_REGEX = re.compile(r"^rzp_(test|live)_[A-Za-z0-9]+$")
 
 
 class PaymentServiceError(Exception):
@@ -34,6 +38,35 @@ def validate_upi_id(upi_id: str) -> str:
     return cleaned
 
 
+def validate_gpay_phone(phone: str) -> str:
+    cleaned = (phone or "").strip()
+    if not cleaned:
+        return ""
+    digits = re.sub(r"\D", "", cleaned)
+    if len(digits) < PHONE_DIGITS_MIN or len(digits) > PHONE_DIGITS_MAX:
+        raise PaymentServiceError(
+            "Enter a valid 10-digit Google Pay mobile number (e.g., +91 98300 00000).",
+            code="INVALID_GPAY_PHONE",
+        )
+    return cleaned[:25]
+
+
+def validate_razorpay_fields(account_id: str, key_id: str) -> tuple[str, str]:
+    acc = (account_id or "").strip()
+    key = (key_id or "").strip()
+    if acc and not RAZORPAY_ACC_REGEX.match(acc):
+        raise PaymentServiceError(
+            "Razorpay Account ID must start with 'acc_' (e.g., acc_P9x12345).",
+            code="INVALID_RAZORPAY_ACCOUNT",
+        )
+    if key and not RAZORPAY_KEY_REGEX.match(key):
+        raise PaymentServiceError(
+            "Razorpay Key ID must start with 'rzp_test_' or 'rzp_live_'.",
+            code="INVALID_RAZORPAY_KEY",
+        )
+    return acc[:64], key[:64]
+
+
 def build_upi_uri(*, agency: Agency, amount_inr: Decimal, booking_ref: str) -> str:
     upi_id = (agency.upi_id or "").strip()
     if not upi_id or amount_inr <= Decimal("0.00"):
@@ -50,6 +83,8 @@ def build_upi_uri(*, agency: Agency, amount_inr: Decimal, booking_ref: str) -> s
 def serialize_agency_payment_profile(agency: Agency) -> dict:
     return {
         "preferred_payment_provider": agency.preferred_payment_provider,
+        "agency_name": agency.name,
+        "agency_phone": agency.phone or "",
         "gpay_phone": agency.gpay_phone or "",
         "effective_gpay_phone": agency.effective_gpay_phone,
         "upi_id": agency.upi_id or "",

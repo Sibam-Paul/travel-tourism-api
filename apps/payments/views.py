@@ -23,6 +23,8 @@ from apps.payments.service import (
     serialize_agency_payment_profile,
     serialize_payment,
     submit_tourist_payment,
+    validate_gpay_phone,
+    validate_razorpay_fields,
     validate_upi_id,
     verify_agency_payment,
 )
@@ -153,20 +155,22 @@ class AgencyPaymentSettingsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        def _str_field(key: str, current: str, limit: int) -> str:
+        def _raw_field(key: str, current: str) -> str:
             if key not in data:
                 return current
-            return str(data[key] or "").strip()[:limit]
-
-        gpay_phone = _str_field("gpay_phone", agency.gpay_phone, 25)
-        upi_display_name = _str_field("upi_display_name", agency.upi_display_name, 150)
-        razorpay_account_id = _str_field("razorpay_account_id", agency.razorpay_account_id, 64)
-        razorpay_key_id = _str_field("razorpay_key_id", agency.razorpay_key_id, 64)
+            return str(data[key] or "")
 
         try:
-            upi_id = validate_upi_id(_str_field("upi_id", agency.upi_id, 100))
+            gpay_phone = validate_gpay_phone(_raw_field("gpay_phone", agency.gpay_phone))
+            upi_id = validate_upi_id(_raw_field("upi_id", agency.upi_id))
+            razorpay_account_id, razorpay_key_id = validate_razorpay_fields(
+                _raw_field("razorpay_account_id", agency.razorpay_account_id),
+                _raw_field("razorpay_key_id", agency.razorpay_key_id),
+            )
         except PaymentServiceError as exc:
             return _error_response(exc)
+
+        upi_display_name = _raw_field("upi_display_name", agency.upi_display_name).strip()[:150]
 
         if not gpay_phone and not upi_id and not agency.phone:
             return Response(
