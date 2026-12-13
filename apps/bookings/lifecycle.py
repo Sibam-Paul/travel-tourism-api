@@ -1,6 +1,8 @@
 # apps/bookings/lifecycle.py
 from __future__ import annotations
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
@@ -72,6 +74,15 @@ def transition_booking_status(
         booking.trip_started_at = now
 
     elif target == Booking.Status.COMPLETED:
+        from apps.payments.service import compute_booking_payment_summary
+
+        pay_summary = compute_booking_payment_summary(booking)
+        remaining_due = Decimal(pay_summary["remaining_balance"])
+        if remaining_due > Decimal("0.00"):
+            raise BookingLifecycleError(
+                f"₹{remaining_due} balance is still due. Verify the guest's remaining GPay payment before marking this trip completed.",
+                code="UNPAID_BALANCE_DUE",
+            )
         booking.trip_completed_at = now
 
     booking.status = target

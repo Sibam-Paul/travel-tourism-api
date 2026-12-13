@@ -15,6 +15,11 @@ from apps.payments.models import Payment, generate_receipt_number
 UPI_DAILY_CAP_INR = Decimal("100000.00")
 UPI_ID_REGEX = re.compile(r"^[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,32}$")
 UTR_REGEX = re.compile(r"^\d{12}$")
+PAYABLE_BOOKING_STATUSES = {
+    Booking.Status.PENDING_PAYMENT,
+    Booking.Status.CONFIRMED,
+    Booking.Status.ONGOING,
+}
 PHONE_DIGITS_MIN = 10
 PHONE_DIGITS_MAX = 15
 RAZORPAY_ACC_REGEX = re.compile(r"^acc_[A-Za-z0-9]+$")
@@ -179,6 +184,10 @@ def compute_booking_payment_summary(booking: Booking, payments: list[Payment] | 
         payment_state = "UNPAID"
 
     suggested_installment = min(submittable_balance, UPI_DAILY_CAP_INR).quantize(Decimal("0.01"))
+    can_submit_payment = (
+        booking.status in PAYABLE_BOOKING_STATUSES
+        and submittable_balance > Decimal("0.00")
+    )
     agency = booking.agency
     upi_uri = build_upi_uri(
         agency=agency,
@@ -188,6 +197,7 @@ def compute_booking_payment_summary(booking: Booking, payments: list[Payment] | 
 
     return {
         "payment_state": payment_state,
+        "can_submit_payment": can_submit_payment,
         "total_amount": str(total),
         "verified_paid_amount": str(verified_paid),
         "pending_verification_amount": str(pending_amount),
@@ -249,9 +259,20 @@ def submit_tourist_payment(
         raise PaymentServiceError("Booking not found.", code="NOT_FOUND")
 
     if booking.status == Booking.Status.CANCELLED:
-        raise PaymentServiceError("Cannot submit payment for a cancelled booking.", code="BOOKING_CANCELLED")
-    if booking.status != Booking.Status.PENDING_PAYMENT:
-        raise PaymentServiceError("This booking is already fully paid and confirmed.", code="ALREADY_PAID")
+        raise PaymentServiceError(
+            "Cannot submit payment for a cancelled booking.",
+            code="BOOKING_CANCELLED",
+        )
+    if booking.status == Booking.Status.COMPLETED:
+        raise PaymentServiceError(
+            "This trip is already completed and closed.",
+            code="BOOKING_COMPLETED",
+        )
+    if booking.status not in PAYABLE_BOOKING_STATUSES:
+        raise PaymentServiceError(
+            "Payments are closed for this booking.",
+            code="PAYMENT_CLOSED",
+        )
 
     try:
         amount = Decimal(str(amount_inr)).quantize(Decimal("0.01"))
@@ -263,11 +284,17 @@ def submit_tourist_payment(
 
     existing_payments = list(Payment.objects.filter(booking=booking).order_by("installment_number"))
     summary = compute_booking_payment_summary(booking, existing_payments)
+    remaining = Decimal(summary["remaining_balance"])
     submittable = Decimal(summary["submittable_balance"])
 
+    if remaining <= Decimal("0.00"):
+        raise PaymentServiceError(
+            "This booking is already paid in full.",
+            code="ALREADY_PAID",
+        )
     if submittable <= Decimal("0.00"):
         raise PaymentServiceError(
-            "Full booking amount has already been submitted and is awaiting agency verification.",
+            "The remaining balance has already been submitted and is awaiting agency verification.",
             code="NOTHING_DUE",
         )
     if amount > submittable:
@@ -375,7 +402,7 @@ def verify_agency_payment(*, payment_id: int, agency_id: int, actor) -> tuple[Pa
         ]
     )
 
-    # Check if full booking amount is now settled -> promote Booking to CONFIRMED (Will Begin)
+    # First verified deposit confirms the booking; remaining installments can follow during CONFIRMED/ONGOING
     all_payments = list(Payment.objects.filter(booking=booking))
     verified_total = sum(
         (p.amount_inr for p in all_payments if p.status == Payment.Status.VERIFIED),
@@ -383,12 +410,14 @@ def verify_agency_payment(*, payment_id: int, agency_id: int, actor) -> tuple[Pa
     )
     if (
         booking.status == Booking.Status.PENDING_PAYMENT
-        and verified_total >= booking.total_amount
+        and verified_total > Decimal("0.00")
     ):
         booking.status = Booking.Status.CONFIRMED
         booking.status_updated_at = now
         booking.status_updated_by = actor
-        booking.save(update_fields=["status", "status_updated_at", "status_updated_by", "updated_at"])
+        booking.save(
+            update_fields=["status", "status_updated_at", "status_updated_by", "updated_at"]
+        )
 
     return payment, booking
 

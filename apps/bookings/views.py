@@ -25,7 +25,10 @@ from apps.bookings.serializers import (
 )
 from apps.catalog.models import Agency, Destination, TourPackage
 from apps.payments.models import Payment
-from apps.payments.service import serialize_agency_payment_profile
+from apps.payments.service import (
+    compute_booking_payment_summary,
+    serialize_agency_payment_profile,
+)
 
 
 class PackagePricePreviewView(APIView):
@@ -174,6 +177,14 @@ class AgencyDashboardView(APIView):
             str(pending_payments_qs.aggregate(total=Sum("amount_inr"))["total"] or "0.00")
         ).quantize(Decimal("0.01"))
 
+        active_bookings_list = list(active_qs)
+        collected_revenue = Decimal("0.00")
+        pending_dues_amount = Decimal("0.00")
+        for active_b in active_bookings_list:
+            ps = compute_booking_payment_summary(active_b)
+            collected_revenue += Decimal(ps["verified_paid_amount"])
+            pending_dues_amount += Decimal(ps["remaining_balance"])
+
         return Response(
             {
                 "agency": {
@@ -186,7 +197,7 @@ class AgencyDashboardView(APIView):
                     "payment_profile": serialize_agency_payment_profile(agency),
                 },
                 "kpis": {
-                    "active_bookings": active_qs.count(),
+                    "active_bookings": len(active_bookings_list),
                     "upcoming_bookings": base_qs.filter(status=Booking.Status.CONFIRMED).count(),
                     "ongoing_bookings": base_qs.filter(status=Booking.Status.ONGOING).count(),
                     "completed_bookings": base_qs.filter(status=Booking.Status.COMPLETED).count(),
@@ -198,7 +209,8 @@ class AgencyDashboardView(APIView):
                     "total_travelers": aggregates["total_travelers"] or 0,
                     "veg_travelers": aggregates["veg_travelers"] or 0,
                     "non_veg_travelers": aggregates["non_veg_travelers"] or 0,
-                    "confirmed_revenue": str(aggregates["confirmed_revenue"] or Decimal("0.00")),
+                    "confirmed_revenue": str(collected_revenue.quantize(Decimal("0.01"))),
+                    "pending_dues_amount": str(pending_dues_amount.quantize(Decimal("0.01"))),
                 },
                 "bookings": AgencyBookingSerializer(filtered_qs, many=True).data,
             }

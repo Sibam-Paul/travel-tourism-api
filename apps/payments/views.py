@@ -19,6 +19,7 @@ from apps.payments.models import Payment
 from apps.payments.service import (
     PaymentServiceError,
     build_booking_receipt,
+    compute_booking_payment_summary,
     reject_agency_payment,
     serialize_agency_payment_profile,
     serialize_payment,
@@ -282,13 +283,19 @@ class AgencyPaymentVerifyView(APIView):
             .prefetch_related("payments")
             .get(pk=booking.pk)
         )
+        summary = compute_booking_payment_summary(booking)
+        remaining = Decimal(summary["remaining_balance"])
+        if remaining <= Decimal("0.00"):
+            detail_msg = "Payment verified. Booking is now paid in full and confirmed."
+        else:
+            detail_msg = (
+                f"Payment verified and booking confirmed. "
+                f"Remaining due balance: ₹{remaining}."
+            )
+
         return Response(
             {
-                "detail": (
-                    "Payment verified and booking confirmed."
-                    if booking.status == Booking.Status.CONFIRMED
-                    else "Installment verified. Awaiting remaining split balance."
-                ),
+                "detail": detail_msg,
                 "payment": serialize_payment(payment),
                 "booking": AgencyBookingSerializer(booking).data,
             }
