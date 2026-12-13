@@ -81,7 +81,7 @@ def build_upi_uri(*, agency: Agency, amount_inr: Decimal, booking_ref: str) -> s
     amount_str = f"{amount_inr.quantize(Decimal('0.01'))}"
     return (
         f"upi://pay?pa={quote(upi_id)}&pn={payee_name}"
-        f"&am={amount_str}&cu=INR&tn={note}&tr={quote(booking_ref)}"
+        f"&am={amount_str}&cu=INR&tn={note}"
     )
 
 
