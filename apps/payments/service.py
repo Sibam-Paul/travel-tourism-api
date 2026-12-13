@@ -121,6 +121,7 @@ def serialize_payment(p: Payment) -> dict:
         "utr_number": p.utr_number,
         "proof_image_url": p.proof_image_url,
         "status": p.status,
+        "auto_verified": p.status == Payment.Status.VERIFIED and p.verified_by_id is None,
         "receipt_number": p.receipt_number,
         "tourist_note": p.tourist_note,
         "rejection_reason": p.rejection_reason,
@@ -246,8 +247,9 @@ def submit_tourist_payment(
     tourist_note: str = "",
 ) -> tuple[Payment, Booking]:
     """
-    Records a tourist's GPay transfer installment (full or split) against a PENDING_PAYMENT
-    booking. Row-locks Booking to prevent overpayment across concurrent submissions.
+    Records and automatically verifies a tourist's GPay transfer installment
+    (full or partial) against a payable booking, stamps an immutable receipt_number,
+    deducts from the balance, and confirms the booking on the first payment.
     """
     booking = (
         Booking.objects.select_for_update(of=("self",))
@@ -277,12 +279,20 @@ def submit_tourist_payment(
     try:
         amount = Decimal(str(amount_inr)).quantize(Decimal("0.01"))
     except (InvalidOperation, TypeError, ValueError) as exc:
-        raise PaymentServiceError("Enter a valid INR payment amount.", code="INVALID_AMOUNT") from exc
+        raise PaymentServiceError(
+            "Enter a valid INR payment amount.",
+            code="INVALID_AMOUNT",
+        ) from exc
 
     if amount <= Decimal("0.00"):
-        raise PaymentServiceError("Payment amount must be greater than ₹0.", code="INVALID_AMOUNT")
+        raise PaymentServiceError(
+            "Payment amount must be greater than ₹0.",
+            code="INVALID_AMOUNT",
+        )
 
-    existing_payments = list(Payment.objects.filter(booking=booking).order_by("installment_number"))
+    existing_payments = list(
+        Payment.objects.filter(booking=booking).order_by("installment_number")
+    )
     summary = compute_booking_payment_summary(booking, existing_payments)
     remaining = Decimal(summary["remaining_balance"])
     submittable = Decimal(summary["submittable_balance"])
@@ -294,12 +304,12 @@ def submit_tourist_payment(
         )
     if submittable <= Decimal("0.00"):
         raise PaymentServiceError(
-            "The remaining balance has already been submitted and is awaiting agency verification.",
+            "The remaining balance has already been submitted.",
             code="NOTHING_DUE",
         )
     if amount > submittable:
         raise PaymentServiceError(
-            f"Amount ₹{amount} exceeds the remaining submittable balance of ₹{submittable}.",
+            f"Amount ₹{amount} exceeds the remaining payable balance of ₹{submittable}.",
             code="OVERPAYMENT",
         )
 
@@ -332,32 +342,52 @@ def submit_tourist_payment(
 
     agency = booking.agency
     next_installment = len(existing_payments) + 1
+    now = timezone.now()
+    receipt_no = _next_unique_receipt_number()
 
     try:
-        payment = Payment.objects.create(
-            booking=booking,
-            agency=agency,
-            tourist=tourist_user,
-            installment_number=next_installment,
-            provider=Payment.Provider.DIRECT_UPI_GPAY,
-            amount_inr=amount,
-            sender_name=(sender_name or tourist_user.full_name or "").strip()[:150],
-            sender_phone=cleaned_phone[:25],
-            sender_upi_id=cleaned_sender_upi[:100],
-            receiver_name=agency.effective_upi_name[:150],
-            receiver_phone=agency.effective_gpay_phone[:25],
-            receiver_upi_id=(agency.upi_id or "")[:100],
-            utr_number=cleaned_utr,
-            proof_image_url=cleaned_proof[:500],
-            status=Payment.Status.SUBMITTED,
-            tourist_note=" ".join((tourist_note or "").strip().split())[:280],
-            submitted_at=timezone.now(),
-        )
+        with transaction.atomic():
+            payment = Payment.objects.create(
+                booking=booking,
+                agency=agency,
+                tourist=tourist_user,
+                installment_number=next_installment,
+                provider=Payment.Provider.DIRECT_UPI_GPAY,
+                amount_inr=amount,
+                sender_name=(sender_name or tourist_user.full_name or "").strip()[:150],
+                sender_phone=cleaned_phone[:25],
+                sender_upi_id=cleaned_sender_upi[:100],
+                receiver_name=agency.effective_upi_name[:150],
+                receiver_phone=agency.effective_gpay_phone[:25],
+                receiver_upi_id=(agency.upi_id or "")[:100],
+                utr_number=cleaned_utr,
+                proof_image_url=cleaned_proof[:500],
+                status=Payment.Status.VERIFIED,
+                receipt_number=receipt_no,
+                tourist_note=" ".join((tourist_note or "").strip().split())[:280],
+                submitted_at=now,
+                verified_at=now,
+                verified_by=None,
+            )
     except IntegrityError as exc:
         raise PaymentServiceError(
-            "This 12-digit UPI Transaction ID (UTR) has already been submitted for another payment.",
+            "This 12-digit UPI Transaction ID (UTR) has already been used for another payment.",
             code="DUPLICATE_UTR",
         ) from exc
+
+    # Automatically confirm the booking on the first verified payment
+    if booking.status == Booking.Status.PENDING_PAYMENT:
+        booking.status = Booking.Status.CONFIRMED
+        booking.status_updated_at = now
+        booking.status_updated_by = None
+        booking.save(
+            update_fields=[
+                "status",
+                "status_updated_at",
+                "status_updated_by",
+                "updated_at",
+            ]
+        )
 
     return payment, booking
 
@@ -435,13 +465,14 @@ def reject_agency_payment(
     *, payment_id: int, agency_id: int, actor, reason: str
 ) -> tuple[Payment, Booking]:
     """
-    Agency rejects a submitted UTR (e.g., transfer not received or amount mismatch).
-    Frees the UTR constraint and lets the tourist resubmit a corrected transfer.
+    Reverts a VERIFIED (or legacy SUBMITTED) payment with a mandatory reason,
+    voiding its receipt, restoring the remaining balance, and freeing the UTR.
+    Demotes CONFIRMED -> PENDING_PAYMENT if verified paid drops to ₹0.
     """
     cleaned_reason = " ".join((reason or "").strip().split())[:280]
     if not cleaned_reason:
         raise PaymentServiceError(
-            "Provide a brief reason so the tourist knows why the payment was rejected.",
+            "Provide a brief reason so the tourist knows why this payment was reverted.",
             code="REASON_REQUIRED",
         )
 
@@ -454,21 +485,65 @@ def reject_agency_payment(
     if payment is None:
         raise PaymentServiceError("Payment record not found.", code="NOT_FOUND")
 
-    if payment.status != Payment.Status.SUBMITTED:
+    if payment.status not in {Payment.Status.SUBMITTED, Payment.Status.VERIFIED}:
         raise PaymentServiceError(
-            f"Only submitted payments can be rejected (currently {payment.get_status_display().lower()}).",
+            f"Only active or verified payments can be reverted (currently {payment.get_status_display().lower()}).",
             code="INVALID_PAYMENT_STATE",
+        )
+
+    booking = (
+        Booking.objects.select_for_update(of=("self",))
+        .select_related("agency", "tourist", "package", "package__destination")
+        .get(pk=payment.booking_id)
+    )
+    if booking.status == Booking.Status.COMPLETED:
+        raise PaymentServiceError(
+            "Cannot revert a payment after the trip has been marked completed.",
+            code="BOOKING_COMPLETED",
         )
 
     now = timezone.now()
     payment.status = Payment.Status.REJECTED
+    payment.receipt_number = None
     payment.rejection_reason = cleaned_reason
     payment.verified_at = now
     payment.verified_by = actor
     payment.save(
-        update_fields=["status", "rejection_reason", "verified_at", "verified_by", "updated_at"]
+        update_fields=[
+            "status",
+            "receipt_number",
+            "rejection_reason",
+            "verified_at",
+            "verified_by",
+            "updated_at",
+        ]
     )
-    return payment, payment.booking
+
+    # Recalculate verified total; demote CONFIRMED -> PENDING_PAYMENT if ₹0 remains verified
+    remaining_verified = sum(
+        (
+            p.amount_inr
+            for p in Payment.objects.filter(booking=booking, status=Payment.Status.VERIFIED)
+        ),
+        Decimal("0.00"),
+    )
+    if (
+        booking.status == Booking.Status.CONFIRMED
+        and remaining_verified <= Decimal("0.00")
+    ):
+        booking.status = Booking.Status.PENDING_PAYMENT
+        booking.status_updated_at = now
+        booking.status_updated_by = actor
+        booking.save(
+            update_fields=[
+                "status",
+                "status_updated_at",
+                "status_updated_by",
+                "updated_at",
+            ]
+        )
+
+    return payment, booking
 
 
 def build_booking_receipt(booking: Booking) -> dict:

@@ -77,9 +77,16 @@ class TouristPaymentSubmitView(APIView):
             .prefetch_related("payments")
             .get(pk=booking.pk)
         )
+        summary = compute_booking_payment_summary(booking)
+        remaining = Decimal(summary["remaining_balance"])
+        detail_msg = (
+            f"Payment verified ({payment.receipt_number}). Booking is paid in full!"
+            if remaining <= Decimal("0.00")
+            else f"Payment verified ({payment.receipt_number}). Remaining balance: ₹{remaining}."
+        )
         return Response(
             {
-                "detail": "Payment proof submitted. The agency will verify your GPay transfer shortly.",
+                "detail": detail_msg,
                 "payment": serialize_payment(payment),
                 "booking": TouristBookingSerializer(booking).data,
             },
@@ -333,7 +340,7 @@ class AgencyPaymentRejectView(APIView):
         )
         return Response(
             {
-                "detail": "Payment rejected. The tourist can now submit a corrected GPay transfer.",
+                "detail": "Payment reverted. Balance due has been restored and the tourist was notified.",
                 "payment": serialize_payment(payment),
                 "booking": AgencyBookingSerializer(booking).data,
             }
